@@ -32,6 +32,10 @@ Domain Socket — **no rebuild of `daprd` required**:
 make build        # -> ./bin/daprd-ydb
 ```
 
+**Prebuilt:** every tagged release publishes the multi-arch image `ghcr.io/nikolaymatrosov/dapr-ydb`
+(linux/amd64 + arm64) and standalone binaries on the
+[releases page](https://github.com/nikolaymatrosov/dapr-ydb/releases).
+
 ## Run and load in Dapr
 
 ```bash
