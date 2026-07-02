@@ -26,10 +26,6 @@ const closeTimeout = 5 * time.Second
 
 // YDBStore is the pluggable Dapr state store backed by YDB.
 type YDBStore struct {
-	// BulkStore delegates BulkGet/BulkSet/BulkDelete to the single-key
-	// Get/Set/Delete methods, mirroring the contrib Postgres/Mongo components.
-	state.BulkStore
-
 	logger *slog.Logger
 	md     storeMetadata
 	driver *ydb.Driver
@@ -38,13 +34,15 @@ type YDBStore struct {
 // Compile-time assertion that YDBStore satisfies the Dapr state.Store contract.
 var _ state.Store = (*YDBStore)(nil)
 
-// New constructs a YDBStore with bulk operations delegated to the default bulk store.
+// New constructs a YDBStore. Bulk operations are implemented natively (see
+// bulk.go) rather than via an embedded DefaultBulkStore: BulkGet is a single
+// `key IN $keys` read, while BulkSet/BulkDelete keep the Dapr bulk contract's
+// per-key partial-success semantics (a mixed-eTag batch commits the matches and
+// rejects the mismatches — atomic multi-key writes are Multi, not bulk).
 func New() *YDBStore {
-	s := &YDBStore{
+	return &YDBStore{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, nil)).With("component", "state.ydb"),
 	}
-	s.BulkStore = state.NewDefaultBulkStore(s)
-	return s
 }
 
 // Init parses and validates the manifest metadata, then opens the YDB connection.

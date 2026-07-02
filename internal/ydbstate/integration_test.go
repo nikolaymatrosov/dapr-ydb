@@ -400,3 +400,49 @@ func TestIntegration_MultiRollsBackOnETagMismatch(t *testing.T) {
 		t.Errorf("k2 = %q; want untouched", got.Data)
 	}
 }
+
+func TestIntegration_BulkRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	k1, k2, absent := uniqueKey(t, "b1"), uniqueKey(t, "b2"), uniqueKey(t, "b3")
+	t.Cleanup(func() {
+		_ = s.BulkDelete(ctx, []state.DeleteRequest{{Key: k1}, {Key: k2}}, state.BulkStoreOpts{})
+	})
+
+	if err := s.BulkSet(ctx, []state.SetRequest{
+		{Key: k1, Value: []byte("v1")},
+		{Key: k2, Value: []byte("v2"), Metadata: map[string]string{"ttlInSeconds": "300"}},
+	}, state.BulkStoreOpts{}); err != nil {
+		t.Fatalf("BulkSet: %v", err)
+	}
+
+	got, err := s.BulkGet(ctx, []state.GetRequest{{Key: k1}, {Key: absent}, {Key: k2}}, state.BulkGetOpts{})
+	if err != nil {
+		t.Fatalf("BulkGet: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("BulkGet returned %d responses; want 3 (request order preserved)", len(got))
+	}
+	if got[0].Key != k1 || string(got[0].Data) != "v1" || got[0].ETag == nil {
+		t.Errorf("got[0] = %+v; want k1/v1 with etag", got[0])
+	}
+	if got[1].Key != absent || len(got[1].Data) != 0 || got[1].Error != "" {
+		t.Errorf("got[1] = %+v; want empty non-error hit for the absent key", got[1])
+	}
+	if string(got[2].Data) != "v2" {
+		t.Errorf("got[2].Data = %q; want v2", got[2].Data)
+	}
+	if _, ok := got[2].Metadata[state.GetRespMetaKeyTTLExpireTime]; !ok {
+		t.Errorf("got[2] missing ttlExpireTime metadata: %v", got[2].Metadata)
+	}
+
+	if err := s.BulkDelete(ctx, []state.DeleteRequest{{Key: k1}, {Key: k2}, {Key: absent}}, state.BulkStoreOpts{}); err != nil {
+		t.Fatalf("BulkDelete (incl. absent key) must be idempotent: %v", err)
+	}
+	got, _ = s.BulkGet(ctx, []state.GetRequest{{Key: k1}, {Key: k2}}, state.BulkGetOpts{})
+	for _, r := range got {
+		if len(r.Data) != 0 {
+			t.Errorf("key %s survived BulkDelete: %q", r.Key, r.Data)
+		}
+	}
+}

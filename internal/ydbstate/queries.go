@@ -26,6 +26,16 @@ func getQuery(table string) string {
 	)
 }
 
+// bulkGetQuery returns key, value, etag, and expiry for every live requested key
+// in a single statement; absent and expired keys simply produce no row.
+func bulkGetQuery(table string) string {
+	return fmt.Sprintf(
+		"DECLARE $keys AS List<Utf8>;\n"+
+			"SELECT key, value, etag, expires_at FROM `%s` WHERE key IN $keys AND %s;",
+		table, expiryFilter,
+	)
+}
+
 // etagQuery selects only the current etag for a key, skipping expired rows. Used
 // inside the compare-and-set transaction (research D3).
 func etagQuery(table string) string {

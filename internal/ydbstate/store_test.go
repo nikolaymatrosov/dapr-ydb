@@ -15,8 +15,11 @@ func TestNew_ReturnsUsableStore(t *testing.T) {
 	if s == nil {
 		t.Fatal("New() returned nil")
 	}
-	if s.BulkStore == nil {
-		t.Fatal("New() did not wire the default bulk store")
+	// Bulk operations are implemented natively (bulk.go), not delegated to an
+	// embedded DefaultBulkStore, so assert the store satisfies the bulk contract
+	// directly rather than checking for a wired embed.
+	if _, ok := any(s).(state.BulkStore); !ok {
+		t.Fatal("New() store does not satisfy state.BulkStore")
 	}
 }
 

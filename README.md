@@ -7,9 +7,9 @@ Domain Socket — **no rebuild of `daprd` required**:
 - **`state.ydb`** — a state store (`Get`/`Set`/`Delete` with ETag).
 - **`bindings.ydb`** — an output binding exposing `query`/`exec` over raw YQL.
 
-> **State store status: Get/Set/Delete with ETag.** It loads in Dapr, validates its
-> configuration, opens a YDB connection, and **idempotently creates the state table**. It
-> implements real `Get`/`Set`/`Delete` (and bulk via the default bulk store) against the
+> **State store status: Get/Set/Delete with ETag, TTL, and transactions.** It loads in Dapr,
+> validates its configuration, opens a YDB connection, and **idempotently creates the state
+> table**. It implements real `Get`/`Set`/`Delete` (and native bulk operations) against the
 > documented KV schema, with **optimistic-concurrency ETag** semantics. Per the project
 > [constitution](.specify/memory/constitution.md), `Features()` advertises only conformance-
 > verified capabilities — currently **`ETag`**, **`TTL`**, and **`Transactional`**. query is not yet
@@ -77,7 +77,7 @@ The binding reuses every field above except `tableName`; see [bindings.metadata.
 | `Set` | Unconditional upsert, or optimistic compare-and-set when an ETag is supplied. Every successful write assigns a fresh opaque ETag (random UUID). A `ttlInSeconds` request metadata sets row expiry (native YDB TTL purge + read-time filtering); `-1`/absent persists indefinitely, and an overwrite without TTL clears any previous expiry. `Get` returns `ttlExpireTime` metadata for keys with a TTL. |
 | `Delete` | Idempotent delete (absent key succeeds), or compare-and-delete when an ETag is supplied. |
 | `Multi` | All operations in the batch (set/delete, with optional per-operation ETags and TTLs) apply atomically in one YDB serializable transaction. |
-| `BulkGet`/`BulkSet`/`BulkDelete` | Delegated to the single-key operations via the default bulk store. |
+| `BulkGet`/`BulkSet`/`BulkDelete` | Native: `BulkGet` reads all keys in one `key IN $keys` statement (results in request order; absent/expired keys are empty non-error hits). `BulkSet`/`BulkDelete` apply per key with the Dapr bulk contract's partial-success semantics (a mixed-ETag batch commits the matches and rejects the mismatches via a joined per-key error); use `Multi` for an atomic all-or-nothing batch. |
 
 **ETag semantics**: a write/delete carrying an ETag that does not match the stored token — including
 a malformed token — is rejected with `state.ETagMismatch` and leaves data unchanged (this matches the
