@@ -4,10 +4,11 @@
 // It is gated behind the `conformance` build tag and run via `make conformance`,
 // which brings up a local YDB instance first.
 //
-// The store implements Get/Set/Delete (incl. bulk via the default bulk store) and
-// optimistic-concurrency ETag semantics. The basic CRUD scenarios always run; the
-// "etag" operation enables the optimistic-concurrency scenarios. As later features
-// land (TTL, transactions, query), add their operation key to `operations`.
+// The store implements Get/Set/Delete (incl. native bulk operations), optimistic-
+// concurrency ETag, TTL, and transactional Multi. The basic CRUD scenarios always
+// run; the "etag", "ttl", and "transaction" operations enable the scenarios that
+// gate those advertised capabilities. As the query feature lands, add its
+// operation key to `operations`.
 package conformance
 
 import (

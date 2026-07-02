@@ -139,8 +139,9 @@ make binding-integration  # brings up YDB, runs the output-binding integration t
 ```
 
 The conformance harness ([tests/conformance](tests/conformance)) runs Dapr's state conformance
-suite — the basic CRUD scenarios plus the `etag` optimistic-concurrency scenarios — against a real
-YDB container. It is the authoritative gate for the advertised `ETag` capability.
+suite — the basic CRUD scenarios plus the `etag`, `ttl`, and `transaction` scenarios — against a real
+YDB container. It is the authoritative gate for the advertised `ETag`, `TTL`, and `Transactional`
+capabilities.
 
 The binding integration suite ([tests/integration](tests/integration)) exercises `query`, `exec`
 (DML + DDL), positional and named+typed parameters, an injection-style value treated as data, and
