@@ -70,4 +70,5 @@ metadata:
 #   sql       (required) — the YQL statement to execute.
 #   params    (optional) — JSON: an array => positional (?, types inferred);
 #                          an object => named+typed ($name, {"type","value"}).
-#   queryMode (optional, exec only) — data (default) | scheme (DDL) | scripting.
+#   queryMode (optional) — query: data (default) | scan | scripting;
+#                          exec:  data (default) | scheme (DDL) | scripting.

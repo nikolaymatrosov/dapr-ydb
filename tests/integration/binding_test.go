@@ -122,6 +122,21 @@ func TestBinding_EndToEnd(t *testing.T) {
 		}
 	})
 
+	// scan mode streams large reads server-side; results must match data mode.
+	t.Run("query scan mode", func(t *testing.T) {
+		resp, err := invoke(t, b, "query", map[string]string{
+			"sql":       fmt.Sprintf("SELECT id, name FROM %s WHERE id > ?", testTable),
+			"params":    `[0]`,
+			"queryMode": "scan",
+		})
+		if err != nil {
+			t.Fatalf("scan query failed: %v", err)
+		}
+		if rows := decodeRows(t, resp.Data); len(rows) != 2 {
+			t.Fatalf("scan query rows = %d; want 2", len(rows))
+		}
+	})
+
 	// US3 / SC-005: a value containing YQL-like text is bound as data, not code.
 	t.Run("injection treated as data", func(t *testing.T) {
 		const evil = "alice'); DROP TABLE " + testTable + "; --"

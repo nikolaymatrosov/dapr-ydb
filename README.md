@@ -95,7 +95,7 @@ contract. Every field is documented in [bindings.metadata.yaml](bindings.metadat
 | `exec` | Executes a non-row-returning YQL statement (DML or DDL); response `metadata` carries an execution summary. DDL needs `queryMode: scheme`. |
 
 **Request metadata fields**: `sql` (required, the YQL statement), `params` (optional, see below),
-`queryMode` (optional, `exec` only: `data` (default) / `scheme` / `scripting`).
+`queryMode` (optional — `query`: `data` (default) / `scan` / `scripting`; `exec`: `data` (default) / `scheme` / `scripting`).
 
 **Parameters** — `params` is a JSON string, discriminated by kind:
 
