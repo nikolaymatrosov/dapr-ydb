@@ -43,6 +43,10 @@ const (
 	metaQueryRowLimit = "queryRowLimit"
 )
 
+// closeTimeout bounds driver shutdown so a wedged connection cannot hang
+// component teardown.
+const closeTimeout = 5 * time.Second
+
 // YDBBinding is the pluggable Dapr output binding backed by YDB.
 type YDBBinding struct {
 	logger   *slog.Logger
@@ -195,15 +199,18 @@ func (b *YDBBinding) exec(ctx context.Context, req *bindings.InvokeRequest) (*bi
 	}, nil
 }
 
-// Close releases the database/sql handle and the underlying YDB driver. It is safe
-// to call when Init never opened a connection.
+// Close releases the database/sql handle and the underlying YDB driver, bounded
+// so a wedged connection cannot hang teardown. It is safe to call when Init
+// never opened a connection.
 func (b *YDBBinding) Close() error {
 	if b.db != nil {
 		_ = b.db.Close()
 		b.db = nil
 	}
 	if b.driver != nil {
-		err := b.driver.Close(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+		err := b.driver.Close(ctx)
 		b.driver = nil
 		return err
 	}

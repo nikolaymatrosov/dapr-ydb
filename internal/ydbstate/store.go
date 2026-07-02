@@ -12,12 +12,17 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/dapr/components-contrib/state"
 	ydb "github.com/ydb-platform/ydb-go-sdk/v3"
 
 	"github.com/nikolaymatrosov/dapr-ydb/internal/ydbconfig"
 )
+
+// closeTimeout bounds driver shutdown so a wedged connection cannot hang
+// component teardown (the SDK calls Close during graceful shutdown).
+const closeTimeout = 5 * time.Second
 
 // YDBStore is the pluggable Dapr state store backed by YDB.
 type YDBStore struct {
@@ -108,5 +113,7 @@ func (s *YDBStore) Close() error {
 	if s.driver == nil {
 		return nil
 	}
-	return s.driver.Close(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	return s.driver.Close(ctx)
 }
