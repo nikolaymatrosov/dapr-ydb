@@ -23,10 +23,17 @@ func TestNew_ReturnsUsableStore(t *testing.T) {
 func TestFeatures_AdvertisesOnlyConformanceVerified(t *testing.T) {
 	s := New()
 	got := s.Features()
-	// ETag is advertised only after passing the conformance eTag scenarios; TTL,
-	// transactions, and query remain unadvertised (constitution Principles I & II).
-	if len(got) != 1 || got[0] != state.FeatureETag {
-		t.Fatalf("Features() = %v; want exactly [%v]", got, state.FeatureETag)
+	// ETag and TTL are advertised only after passing the conformance eTag/ttl
+	// scenarios; transactions and query remain unadvertised (constitution
+	// Principles I & II).
+	want := []state.Feature{state.FeatureETag, state.FeatureTTL}
+	if len(got) != len(want) {
+		t.Fatalf("Features() = %v; want exactly %v", got, want)
+	}
+	for i, f := range want {
+		if got[i] != f {
+			t.Fatalf("Features() = %v; want exactly %v", got, want)
+		}
 	}
 }
 

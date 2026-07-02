@@ -12,7 +12,7 @@ Domain Socket — **no rebuild of `daprd` required**:
 > implements real `Get`/`Set`/`Delete` (and bulk via the default bulk store) against the
 > documented KV schema, with **optimistic-concurrency ETag** semantics. Per the project
 > [constitution](.specify/memory/constitution.md), `Features()` advertises only conformance-
-> verified capabilities — currently **`ETag`** only. TTL, transactions, and query are not yet
+> verified capabilities — currently **`ETag`** and **`TTL`**. transactions and query are not yet
 > implemented and are **not** advertised.
 >
 > **Binding status: query/exec.** The output binding runs arbitrary YQL and is verified by an
@@ -74,7 +74,7 @@ The binding reuses every field above except `tableName`; see [bindings.metadata.
 | Operation | Behavior |
 |-----------|----------|
 | `Get` | Returns the value (raw bytes) and current ETag, or an empty not-found response. Logically-expired rows (past `expires_at`) are never returned. |
-| `Set` | Unconditional upsert, or optimistic compare-and-set when an ETag is supplied. Every successful write assigns a fresh opaque ETag (random UUID). |
+| `Set` | Unconditional upsert, or optimistic compare-and-set when an ETag is supplied. Every successful write assigns a fresh opaque ETag (random UUID). A `ttlInSeconds` request metadata sets row expiry (native YDB TTL purge + read-time filtering); `-1`/absent persists indefinitely, and an overwrite without TTL clears any previous expiry. `Get` returns `ttlExpireTime` metadata for keys with a TTL. |
 | `Delete` | Idempotent delete (absent key succeeds), or compare-and-delete when an ETag is supplied. |
 | `BulkGet`/`BulkSet`/`BulkDelete` | Delegated to the single-key operations via the default bulk store. |
 

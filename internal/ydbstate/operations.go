@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/dapr/components-contrib/state"
 	stateutils "github.com/dapr/components-contrib/state/utils"
@@ -22,6 +23,7 @@ func marshalValue(v any) ([]byte, error) {
 
 // get returns the value and current etag for a key, or an empty response (no
 // error) when the key is absent or logically expired (FR-003, FR-006, FR-009).
+// For a key with a TTL it also surfaces the ttlExpireTime response metadata.
 func (s *YDBStore) get(ctx context.Context, req *state.GetRequest) (*state.GetResponse, error) {
 	params := ydb.ParamsBuilder().Param("$key").Text(req.Key).Build()
 
@@ -35,37 +37,40 @@ func (s *YDBStore) get(ctx context.Context, req *state.GetRequest) (*state.GetRe
 	}
 
 	var (
-		value []byte
-		etag  string
+		value     []byte
+		etag      string
+		expiresAt *time.Time
 	)
-	if err := row.Scan(&value, &etag); err != nil {
+	if err := row.Scan(&value, &etag, &expiresAt); err != nil {
 		return nil, fmt.Errorf("ydbstate: get %q: scan: %w", req.Key, err)
 	}
-	return &state.GetResponse{Data: value, ETag: &etag}, nil
+	resp := &state.GetResponse{Data: value, ETag: &etag}
+	if expiresAt != nil {
+		resp.Metadata = map[string]string{
+			state.GetRespMetaKeyTTLExpireTime: expiresAt.UTC().Format(time.RFC3339),
+		}
+	}
+	return resp, nil
 }
 
 // set performs an unconditional upsert when no etag is supplied, or an optimistic
 // compare-and-set when one is. Every successful write assigns a fresh opaque etag
-// (FR-002, FR-005, FR-006, FR-007).
+// and an absolute expiry derived from ttlInSeconds (NULL = persist indefinitely).
 func (s *YDBStore) set(ctx context.Context, req *state.SetRequest) error {
-	// TTL is not implemented yet — reject rather than silently persisting forever
-	// (constitution Principle I). The TTL feature replaces this guard with real
-	// expiry handling.
-	if ttl, err := stateutils.ParseTTL(req.Metadata); err != nil {
-		return fmt.Errorf("ydbstate: set %q: %w", req.Key, err)
-	} else if ttl != nil {
-		return fmt.Errorf("ydbstate: set %q: metadata 'ttlInSeconds' is not supported yet by this store", req.Key)
-	}
-
 	value, err := marshalValue(req.Value)
 	if err != nil {
 		return fmt.Errorf("ydbstate: set %q: marshal value: %w", req.Key, err)
+	}
+	expiresAt, err := expiryFromRequest(req.Metadata, time.Now)
+	if err != nil {
+		return fmt.Errorf("ydbstate: set %q: %w", req.Key, err)
 	}
 
 	writeParams := ydb.ParamsBuilder().
 		Param("$key").Text(req.Key).
 		Param("$value").Bytes(value).
 		Param("$etag").Text(newETag()).
+		Param("$expires_at").BeginOptional().Timestamp(expiresAt).EndOptional().
 		Build()
 	write := func(ctx context.Context, e query.Executor) error {
 		return e.Exec(ctx, upsertQuery(s.md.TableName), query.WithParameters(writeParams))

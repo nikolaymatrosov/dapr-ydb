@@ -39,8 +39,9 @@ func TestYDBStateConformance(t *testing.T) {
 	defer func() { _ = store.Close() }()
 
 	// Basic CRUD scenarios run unconditionally; "etag" enables the optimistic-
-	// concurrency scenarios that gate advertising state.FeatureETag.
-	operations := []string{"etag"}
+	// concurrency scenarios and "ttl" the expiry scenarios that gate advertising
+	// state.FeatureETag / state.FeatureTTL.
+	operations := []string{"etag", "ttl"}
 	cfg, err := conf.NewTestConfig("ydb", operations, map[string]interface{}{})
 	if err != nil {
 		t.Fatalf("NewTestConfig: %v", err)

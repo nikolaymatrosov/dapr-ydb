@@ -202,9 +202,8 @@ func TestIntegration_ConcurrentCASAtMostOneWinner(t *testing.T) {
 	}
 }
 
-// seedWithExpiry inserts a row with an explicit expires_at (the public Set API never
-// writes expiry — this feature only reads/filters it), so the read filter can be
-// exercised directly.
+// seedWithExpiry inserts a row with an explicit expires_at directly, bypassing Set,
+// so the read filter is exercised independently of the TTL write path.
 func (s *YDBStore) seedWithExpiry(ctx context.Context, t *testing.T, key string, exp time.Time) {
 	t.Helper()
 	params := ydb.ParamsBuilder().
@@ -249,6 +248,67 @@ func TestIntegration_ExpiryFilteredOnRead(t *testing.T) {
 	}
 	if string(got.Data) != "v" {
 		t.Errorf("non-expired row not returned: %+v", got)
+	}
+}
+
+func TestIntegration_TTLRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	key := uniqueKey(t, "ttl-rt")
+	t.Cleanup(func() { _ = s.Delete(ctx, &state.DeleteRequest{Key: key}) })
+
+	if err := s.Set(ctx, &state.SetRequest{Key: key, Value: []byte("v"),
+		Metadata: map[string]string{"ttlInSeconds": "1"}}); err != nil {
+		t.Fatalf("Set with TTL: %v", err)
+	}
+	got, err := s.Get(ctx, &state.GetRequest{Key: key})
+	if err != nil || string(got.Data) != "v" {
+		t.Fatalf("Get before expiry: data=%q err=%v", got.Data, err)
+	}
+	if _, ok := got.Metadata[state.GetRespMetaKeyTTLExpireTime]; !ok {
+		t.Errorf("Get metadata missing %s: %v", state.GetRespMetaKeyTTLExpireTime, got.Metadata)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err = s.Get(ctx, &state.GetRequest{Key: key})
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if len(got.Data) == 0 {
+			return // expired and filtered — success
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Error("key still readable 5s after a 1s TTL")
+}
+
+// Regression for the YDB UPSERT column trap: an overwrite WITHOUT a TTL must
+// clear a previous expiry (UPSERT keeps unlisted columns, so the upsert query
+// writes expires_at explicitly on every set).
+func TestIntegration_SetWithoutTTLClearsPreviousExpiry(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	key := uniqueKey(t, "ttl-clear")
+	t.Cleanup(func() { _ = s.Delete(ctx, &state.DeleteRequest{Key: key}) })
+
+	if err := s.Set(ctx, &state.SetRequest{Key: key, Value: []byte("v1"),
+		Metadata: map[string]string{"ttlInSeconds": "2"}}); err != nil {
+		t.Fatalf("Set with TTL: %v", err)
+	}
+	if err := s.Set(ctx, &state.SetRequest{Key: key, Value: []byte("v2")}); err != nil {
+		t.Fatalf("Set without TTL: %v", err)
+	}
+	got, err := s.Get(ctx, &state.GetRequest{Key: key})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if _, hasExp := got.Metadata[state.GetRespMetaKeyTTLExpireTime]; hasExp {
+		t.Errorf("ttlExpireTime still present after no-TTL overwrite: %v", got.Metadata)
+	}
+	time.Sleep(2500 * time.Millisecond) // past the original TTL
+	got, err = s.Get(ctx, &state.GetRequest{Key: key})
+	if err != nil || string(got.Data) != "v2" {
+		t.Errorf("value expired despite no-TTL overwrite: data=%q err=%v", got.Data, err)
 	}
 }
 
