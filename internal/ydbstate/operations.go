@@ -48,6 +48,15 @@ func (s *YDBStore) get(ctx context.Context, req *state.GetRequest) (*state.GetRe
 // compare-and-set when one is. Every successful write assigns a fresh opaque etag
 // (FR-002, FR-005, FR-006, FR-007).
 func (s *YDBStore) set(ctx context.Context, req *state.SetRequest) error {
+	// TTL is not implemented yet — reject rather than silently persisting forever
+	// (constitution Principle I). The TTL feature replaces this guard with real
+	// expiry handling.
+	if ttl, err := stateutils.ParseTTL(req.Metadata); err != nil {
+		return fmt.Errorf("ydbstate: set %q: %w", req.Key, err)
+	} else if ttl != nil {
+		return fmt.Errorf("ydbstate: set %q: metadata 'ttlInSeconds' is not supported yet by this store", req.Key)
+	}
+
 	value, err := marshalValue(req.Value)
 	if err != nil {
 		return fmt.Errorf("ydbstate: set %q: marshal value: %w", req.Key, err)

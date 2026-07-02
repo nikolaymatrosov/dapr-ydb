@@ -1,6 +1,12 @@
 package ydbstate
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/dapr/components-contrib/state"
+)
 
 // marshalValue is pure and needs no database: []byte is stored verbatim, everything
 // else is JSON-encoded (matches the Dapr conformance assertDataEquals expectations).
@@ -32,5 +38,20 @@ func TestMarshalValue(t *testing.T) {
 				t.Errorf("marshalValue(%v) = %q; want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// Until TTL is implemented and advertised, a Set carrying ttlInSeconds must be
+// rejected up front rather than silently persisting forever (Principle I).
+// The guard fires before any database access, so no driver is needed.
+func TestSet_RejectsUnsupportedTTL(t *testing.T) {
+	s := New()
+	err := s.Set(context.Background(), &state.SetRequest{
+		Key:      "k",
+		Value:    "v",
+		Metadata: map[string]string{"ttlInSeconds": "60"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "ttlInSeconds") {
+		t.Fatalf("err = %v; want error naming ttlInSeconds", err)
 	}
 }
