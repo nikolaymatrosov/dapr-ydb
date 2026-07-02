@@ -76,11 +76,12 @@ func (s *YDBStore) Init(ctx context.Context, meta state.Metadata) error {
 
 // Features advertises the capabilities this component implements, all verified by
 // the Dapr conformance suite before being listed here (constitution Principles
-// I & II): ETag optimistic concurrency and TTL (ttlInSeconds -> native YDB row
-// expiry with read-time filtering). Transactions and query are not implemented
-// and therefore never advertised.
+// I & II): ETag optimistic concurrency, TTL (ttlInSeconds -> native YDB row
+// expiry with read-time filtering), and transactional Multi (a mixed set/delete
+// batch applied atomically in one serializable transaction). Query is not
+// implemented and therefore never advertised.
 func (s *YDBStore) Features() []state.Feature {
-	return []state.Feature{state.FeatureETag, state.FeatureTTL}
+	return []state.Feature{state.FeatureETag, state.FeatureTTL, state.FeatureTransactional}
 }
 
 // GetComponentMetadata returns the component's metadata schema map (required by

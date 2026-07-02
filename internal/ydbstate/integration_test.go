@@ -344,3 +344,59 @@ func TestIntegration_OperationsAfterCloseReturnError(t *testing.T) {
 	}
 	s.driver = nil // prevent a double-close in newTestStore's cleanup
 }
+
+func TestIntegration_MultiAppliesAtomically(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	k1, k2 := uniqueKey(t, "m1"), uniqueKey(t, "m2")
+	t.Cleanup(func() {
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k1})
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k2})
+	})
+
+	if err := s.Set(ctx, &state.SetRequest{Key: k2, Value: []byte("old")}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := s.Multi(ctx, &state.TransactionalStateRequest{Operations: []state.TransactionalStateOperation{
+		state.SetRequest{Key: k1, Value: []byte("new")},
+		state.DeleteRequest{Key: k2},
+	}})
+	if err != nil {
+		t.Fatalf("Multi: %v", err)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k1}); string(got.Data) != "new" {
+		t.Errorf("k1 = %q; want new", got.Data)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k2}); len(got.Data) != 0 {
+		t.Errorf("k2 = %q; want deleted", got.Data)
+	}
+}
+
+func TestIntegration_MultiRollsBackOnETagMismatch(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	k1, k2 := uniqueKey(t, "rb1"), uniqueKey(t, "rb2")
+	t.Cleanup(func() {
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k1})
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k2})
+	})
+
+	stale := "00000000-0000-0000-0000-000000000000"
+	if err := s.Set(ctx, &state.SetRequest{Key: k2, Value: []byte("keep")}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := s.Multi(ctx, &state.TransactionalStateRequest{Operations: []state.TransactionalStateOperation{
+		state.SetRequest{Key: k1, Value: []byte("half")},            // would succeed alone
+		state.SetRequest{Key: k2, Value: []byte("x"), ETag: &stale}, // stale etag: fails
+	}})
+	var etagErr *state.ETagError
+	if !errors.As(err, &etagErr) || etagErr.Kind() != state.ETagMismatch {
+		t.Fatalf("Multi err = %v; want ETagMismatch", err)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k1}); len(got.Data) != 0 {
+		t.Errorf("k1 = %q; want absent (rolled back with the failed batch)", got.Data)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k2}); string(got.Data) != "keep" {
+		t.Errorf("k2 = %q; want untouched", got.Data)
+	}
+}
