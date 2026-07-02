@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -35,22 +34,38 @@ func buildParams(raw string) ([]any, error) {
 }
 
 // positionalParams decodes a JSON array into positional arguments. Types are
-// inferred from the JSON value (FR-006a): an integral number becomes Int64, a
-// fractional number Double, a string Utf8, a bool Bool, null a NULL. Integral
-// numbers are converted to int64 so auto-declaration infers Int64 rather than
-// Double (a JSON number otherwise decodes to Go float64).
+// inferred from the JSON literal (FR-006a): an integer literal becomes Int64, a
+// decimal/exponent literal Double, a string Utf8, a bool Bool, null a NULL.
+// Numbers are decoded via json.Number so int64 values beyond float64's 2^53
+// mantissa are preserved exactly; an integer literal that overflows Int64 is
+// rejected (use a named+typed parameter, e.g. Uint64, instead).
 func positionalParams(raw string) ([]any, error) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
 	var vals []any
-	if err := json.Unmarshal([]byte(raw), &vals); err != nil {
+	if err := dec.Decode(&vals); err != nil {
 		return nil, fmt.Errorf("ydbbinding: parse positional %q: %w", metaParams, err)
 	}
 	args := make([]any, len(vals))
 	for i, v := range vals {
-		if f, ok := v.(float64); ok && f == math.Trunc(f) && !math.IsInf(f, 0) {
-			args[i] = int64(f)
+		n, ok := v.(json.Number)
+		if !ok {
+			args[i] = v
 			continue
 		}
-		args[i] = v
+		if !strings.ContainsAny(n.String(), ".eE") { // integer literal
+			i64, err := n.Int64()
+			if err != nil {
+				return nil, fmt.Errorf("ydbbinding: positional parameter %d: integer %s does not fit Int64 (use a named+typed parameter, e.g. Uint64): %w", i, n.String(), err)
+			}
+			args[i] = i64
+			continue
+		}
+		f, err := n.Float64()
+		if err != nil {
+			return nil, fmt.Errorf("ydbbinding: positional parameter %d: invalid number %s: %w", i, n.String(), err)
+		}
+		args[i] = f
 	}
 	return args, nil
 }

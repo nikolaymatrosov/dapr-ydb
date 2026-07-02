@@ -100,7 +100,8 @@ contract. Every field is documented in [bindings.metadata.yaml](bindings.metadat
 **Parameters** — `params` is a JSON string, discriminated by kind:
 
 - **Positional** (postgres-style): a JSON **array** bound to `?` placeholders; types are inferred
-  (integral number → `Int64`, fractional → `Double`, string → `Utf8`, bool → `Bool`).
+  from the JSON literal (integer literal → `Int64`, full 64-bit range preserved and overflow
+  rejected; decimal/exponent literal → `Double`; string → `Utf8`; bool → `Bool`).
 
   ```json
   { "sql": "SELECT id, name FROM t WHERE id = ?", "params": "[1]" }
