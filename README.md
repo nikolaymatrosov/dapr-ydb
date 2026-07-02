@@ -121,6 +121,9 @@ Parameter values are always bound as data and can never alter the statement stru
 `rows-affected` count is best-effort (YDB does not surface it the way postgres does) and may be
 reported as `unknown`. See [quickstart](specs/004-query-exec-binding/quickstart.md) for `curl` examples.
 
+Set `queryRowLimit` in the component manifest to bound `query` result sizes; an over-limit result
+fails the request (`0`, the default, means unlimited).
+
 ## Test
 
 ```bash

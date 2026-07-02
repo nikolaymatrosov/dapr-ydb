@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,14 +38,18 @@ const (
 	metaSQL       = "sql"
 	metaParams    = "params"
 	metaQueryMode = "queryMode"
+	// metaQueryRowLimit is a COMPONENT manifest field (not request metadata): the
+	// maximum row count a query may return; 0 = unlimited.
+	metaQueryRowLimit = "queryRowLimit"
 )
 
 // YDBBinding is the pluggable Dapr output binding backed by YDB.
 type YDBBinding struct {
-	logger *slog.Logger
-	cfg    ydbconfig.Config
-	driver *ydb.Driver
-	db     *sql.DB
+	logger   *slog.Logger
+	cfg      ydbconfig.Config
+	driver   *ydb.Driver
+	db       *sql.DB
+	rowLimit int
 }
 
 // Compile-time assertion that YDBBinding satisfies the Dapr output-binding contract.
@@ -67,6 +72,15 @@ func (b *YDBBinding) Init(ctx context.Context, meta bindings.Metadata) error {
 		return err
 	}
 	b.cfg = cfg
+
+	b.rowLimit = 0
+	if v := strings.TrimSpace(meta.Properties[metaQueryRowLimit]); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid metadata field 'queryRowLimit': %q (expected a non-negative integer; 0 = unlimited)", v)
+		}
+		b.rowLimit = n
+	}
 
 	driver, err := ydbconfig.Open(ctx, cfg)
 	if err != nil {
@@ -134,7 +148,7 @@ func (b *YDBBinding) query(ctx context.Context, req *bindings.InvokeRequest) (*b
 	}
 	defer func() { _ = rows.Close() }()
 
-	data, err := rowsToJSON(rows)
+	data, err := rowsToJSON(rows, b.rowLimit)
 	if err != nil {
 		return nil, fmt.Errorf("ydbbinding: serialize query result: %w", err)
 	}

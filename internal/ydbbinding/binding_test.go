@@ -2,7 +2,11 @@ package ydbbinding
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	"github.com/dapr/components-contrib/bindings"
+	"github.com/dapr/components-contrib/metadata"
 )
 
 // queryMode validity is per-operation: scan streams rows (query only), scheme is
@@ -32,5 +36,20 @@ func TestWithQueryMode_PerOperation(t *testing.T) {
 	}
 	if _, err := withQueryMode(ctx, queryOperation, "warp"); err == nil {
 		t.Error("unknown mode must be rejected")
+	}
+}
+
+// queryRowLimit is validated before any connection is opened, so a bad value
+// fails Init fast with a field-named error and no YDB is needed for this test.
+func TestInit_InvalidQueryRowLimit(t *testing.T) {
+	for _, bad := range []string{"not-a-number", "-1", "1.5"} {
+		b := New()
+		err := b.Init(context.Background(), bindings.Metadata{Base: metadata.Base{Properties: map[string]string{
+			"connectionString": "grpc://localhost:2136/local",
+			"queryRowLimit":    bad,
+		}}})
+		if err == nil || !strings.Contains(err.Error(), "queryRowLimit") {
+			t.Errorf("queryRowLimit=%q: err = %v; want error naming queryRowLimit", bad, err)
+		}
 	}
 }
