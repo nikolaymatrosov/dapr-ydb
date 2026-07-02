@@ -15,18 +15,28 @@ func TestNew_ReturnsUsableStore(t *testing.T) {
 	if s == nil {
 		t.Fatal("New() returned nil")
 	}
-	if s.BulkStore == nil {
-		t.Fatal("New() did not wire the default bulk store")
+	// Bulk operations are implemented natively (bulk.go), not delegated to an
+	// embedded DefaultBulkStore, so assert the store satisfies the bulk contract
+	// directly rather than checking for a wired embed.
+	if _, ok := any(s).(state.BulkStore); !ok {
+		t.Fatal("New() store does not satisfy state.BulkStore")
 	}
 }
 
 func TestFeatures_AdvertisesOnlyConformanceVerified(t *testing.T) {
 	s := New()
 	got := s.Features()
-	// ETag is advertised only after passing the conformance eTag scenarios; TTL,
-	// transactions, and query remain unadvertised (constitution Principles I & II).
-	if len(got) != 1 || got[0] != state.FeatureETag {
-		t.Fatalf("Features() = %v; want exactly [%v]", got, state.FeatureETag)
+	// ETag, TTL, and Transactional are advertised only after passing the conformance
+	// eTag/ttl/transaction scenarios; query remains unadvertised (constitution
+	// Principles I & II).
+	want := []state.Feature{state.FeatureETag, state.FeatureTTL, state.FeatureTransactional}
+	if len(got) != len(want) {
+		t.Fatalf("Features() = %v; want exactly %v", got, want)
+	}
+	for i, f := range want {
+		if got[i] != f {
+			t.Fatalf("Features() = %v; want exactly %v", got, want)
+		}
 	}
 }
 

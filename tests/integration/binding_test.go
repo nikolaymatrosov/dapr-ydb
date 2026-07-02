@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/dapr/components-contrib/bindings"
@@ -22,17 +23,23 @@ import (
 
 const testTable = "dapr_binding_it"
 
-func newBinding(t *testing.T) *ydbbinding.YDBBinding {
+func newBinding(t *testing.T, extra ...map[string]string) *ydbbinding.YDBBinding {
 	t.Helper()
 	connStr := os.Getenv("YDB_CONNECTION_STRING")
 	if connStr == "" {
 		connStr = "grpc://localhost:2136/local"
 	}
-	b := ydbbinding.New()
-	if err := b.Init(context.Background(), bindings.Metadata{Base: metadata.Base{Properties: map[string]string{
+	props := map[string]string{
 		"connectionString": connStr,
 		"authMethod":       "anonymous",
-	}}}); err != nil {
+	}
+	for _, m := range extra {
+		for k, v := range m {
+			props[k] = v
+		}
+	}
+	b := ydbbinding.New()
+	if err := b.Init(context.Background(), bindings.Metadata{Base: metadata.Base{Properties: props}}); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
 	return b
@@ -119,6 +126,33 @@ func TestBinding_EndToEnd(t *testing.T) {
 		rows := decodeRows(t, resp.Data)
 		if len(rows) != 1 || fmt.Sprint(rows[0]["n"]) != "42" {
 			t.Fatalf("named-typed result = %v; want n=42", rows)
+		}
+	})
+
+	// scan mode streams large reads server-side; results must match data mode.
+	t.Run("query scan mode", func(t *testing.T) {
+		resp, err := invoke(t, b, "query", map[string]string{
+			"sql":       fmt.Sprintf("SELECT id, name FROM %s WHERE id > ?", testTable),
+			"params":    `[0]`,
+			"queryMode": "scan",
+		})
+		if err != nil {
+			t.Fatalf("scan query failed: %v", err)
+		}
+		if rows := decodeRows(t, resp.Data); len(rows) != 2 {
+			t.Fatalf("scan query rows = %d; want 2", len(rows))
+		}
+	})
+
+	// A configured row limit fails an over-limit query instead of OOMing the
+	// plugin (which would take the co-resident state store down with it).
+	t.Run("query row limit enforced", func(t *testing.T) {
+		limited := newBinding(t, map[string]string{"queryRowLimit": "1"})
+		defer func() { _ = limited.Close() }()
+		if _, err := invoke(t, limited, "query", map[string]string{
+			"sql": fmt.Sprintf("SELECT id FROM %s", testTable),
+		}); err == nil || !strings.Contains(err.Error(), "queryRowLimit") {
+			t.Fatalf("err = %v; want row-limit error (table has 2 rows, limit 1)", err)
 		}
 	})
 

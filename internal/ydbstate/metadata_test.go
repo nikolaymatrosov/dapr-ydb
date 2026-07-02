@@ -128,3 +128,30 @@ func TestParseMetadata_MetadataNeedsNoSecret(t *testing.T) {
 		t.Errorf("AuthMethod = %q; want metadata", m.AuthMethod)
 	}
 }
+
+// queries.go interpolates tableName inside backtick-quoted YQL (identifiers are
+// not bindable), so the manifest value must stay inert: metacharacters —
+// especially backticks — are rejected at Init.
+func TestParseMetadata_TableNameValidation(t *testing.T) {
+	for _, bad := range []string{"t`; DROP TABLE x; --", "we`ird", "sp ace", "semi;colon", "-leading-dash"} {
+		_, err := parseAndValidateMetadata(newMeta(map[string]string{
+			"connectionString": "grpc://localhost:2136/local",
+			"tableName":        bad,
+		}))
+		if err == nil {
+			t.Errorf("tableName %q accepted; want rejection", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "tableName") {
+			t.Errorf("error %q must name the field 'tableName'", err)
+		}
+	}
+	for _, good := range []string{"dapr_state", "my-table.v2", "dir/subdir/state"} {
+		if _, err := parseAndValidateMetadata(newMeta(map[string]string{
+			"connectionString": "grpc://localhost:2136/local",
+			"tableName":        good,
+		})); err != nil {
+			t.Errorf("tableName %q rejected: %v", good, err)
+		}
+	}
+}

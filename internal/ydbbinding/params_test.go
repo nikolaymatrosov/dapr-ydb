@@ -119,3 +119,41 @@ func TestBuildParams_TimestampAndBytes(t *testing.T) {
 		t.Error("expected error for invalid RFC3339 timestamp")
 	}
 }
+
+// Large int64 values beyond float64's 2^53 mantissa must survive decoding intact.
+func TestBuildParams_PositionalLargeInt64(t *testing.T) {
+	args, err := buildParams(`[9007199254740993]`) // 2^53 + 1
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if v, ok := args[0].(int64); !ok || v != 9007199254740993 {
+		t.Errorf("args[0] = %T(%v); want int64(9007199254740993)", args[0], args[0])
+	}
+}
+
+// Inference is by JSON literal, not value: a decimal or exponent literal is
+// Double even when its value is integral, so `4.0` no longer becomes Int64.
+func TestBuildParams_PositionalDecimalLiteralIsDouble(t *testing.T) {
+	args, err := buildParams(`[4.0, 1e3]`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if v, ok := args[0].(float64); !ok || v != 4.0 {
+		t.Errorf("args[0] = %T(%v); want float64(4)", args[0], args[0])
+	}
+	if v, ok := args[1].(float64); !ok || v != 1000.0 {
+		t.Errorf("args[1] = %T(%v); want float64(1000)", args[1], args[1])
+	}
+}
+
+// An integer literal that overflows Int64 errors instead of silently losing
+// precision; the message points at the named+typed escape hatch.
+func TestBuildParams_PositionalInt64OverflowErrors(t *testing.T) {
+	_, err := buildParams(`[18446744073709551615]`) // uint64 max
+	if err == nil {
+		t.Fatal("expected error for integer overflowing Int64")
+	}
+	if !strings.Contains(err.Error(), "Uint64") {
+		t.Errorf("error %q should point at the named+typed Uint64 escape hatch", err)
+	}
+}

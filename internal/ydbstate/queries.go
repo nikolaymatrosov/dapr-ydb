@@ -10,15 +10,28 @@ import "fmt"
 // Reads filter logically-expired rows regardless of native-TTL purge timing so an
 // expired row is never returned before the engine reclaims it (research D5, FR-009).
 
-// expiryFilter excludes rows whose expires_at is in the past. Rows this feature
-// writes always have a NULL expires_at, but the filter is correct and future-proof.
+// expiryFilter excludes rows whose expires_at is in the past. Set writes
+// expires_at (NULL when no TTL); the filter hides expired rows in the window
+// before the native TTL purge reclaims them.
 const expiryFilter = "(expires_at IS NULL OR expires_at > CurrentUtcTimestamp())"
 
-// getQuery selects the value and etag for a key, skipping logically-expired rows.
+// getQuery selects the value, etag, and expiry for a key, skipping logically-
+// expired rows. expires_at is returned so Get can surface the ttlExpireTime
+// response metadata (Dapr TTL contract).
 func getQuery(table string) string {
 	return fmt.Sprintf(
 		"DECLARE $key AS Utf8;\n"+
-			"SELECT value, etag FROM `%s` WHERE key = $key AND %s;",
+			"SELECT value, etag, expires_at FROM `%s` WHERE key = $key AND %s;",
+		table, expiryFilter,
+	)
+}
+
+// bulkGetQuery returns key, value, etag, and expiry for every live requested key
+// in a single statement; absent and expired keys simply produce no row.
+func bulkGetQuery(table string) string {
+	return fmt.Sprintf(
+		"DECLARE $keys AS List<Utf8>;\n"+
+			"SELECT key, value, etag, expires_at FROM `%s` WHERE key IN $keys AND %s;",
 		table, expiryFilter,
 	)
 }
@@ -33,13 +46,17 @@ func etagQuery(table string) string {
 	)
 }
 
-// upsertQuery creates or overwrites a row with a fresh value and etag.
+// upsertQuery creates or overwrites a row with a fresh value, etag, and expiry.
+// expires_at is ALWAYS written: YDB UPSERT leaves unlisted columns of an existing
+// row untouched, so omitting it would let a previous TTL survive an overwrite —
+// a Set without TTL must persist the value indefinitely (NULL expiry).
 func upsertQuery(table string) string {
 	return fmt.Sprintf(
 		"DECLARE $key AS Utf8;\n"+
 			"DECLARE $value AS String;\n"+
 			"DECLARE $etag AS Utf8;\n"+
-			"UPSERT INTO `%s` (key, value, etag) VALUES ($key, $value, $etag);",
+			"DECLARE $expires_at AS Optional<Timestamp>;\n"+
+			"UPSERT INTO `%s` (key, value, etag, expires_at) VALUES ($key, $value, $etag, $expires_at);",
 		table,
 	)
 }

@@ -12,6 +12,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/dapr/components-contrib/state"
 	ydb "github.com/ydb-platform/ydb-go-sdk/v3"
@@ -19,12 +20,12 @@ import (
 	"github.com/nikolaymatrosov/dapr-ydb/internal/ydbconfig"
 )
 
+// closeTimeout bounds driver shutdown so a wedged connection cannot hang
+// component teardown (the SDK calls Close during graceful shutdown).
+const closeTimeout = 5 * time.Second
+
 // YDBStore is the pluggable Dapr state store backed by YDB.
 type YDBStore struct {
-	// BulkStore delegates BulkGet/BulkSet/BulkDelete to the single-key
-	// Get/Set/Delete methods, mirroring the contrib Postgres/Mongo components.
-	state.BulkStore
-
 	logger *slog.Logger
 	md     storeMetadata
 	driver *ydb.Driver
@@ -33,13 +34,15 @@ type YDBStore struct {
 // Compile-time assertion that YDBStore satisfies the Dapr state.Store contract.
 var _ state.Store = (*YDBStore)(nil)
 
-// New constructs a YDBStore with bulk operations delegated to the default bulk store.
+// New constructs a YDBStore. Bulk operations are implemented natively (see
+// bulk.go) rather than via an embedded DefaultBulkStore: BulkGet is a single
+// `key IN $keys` read, while BulkSet/BulkDelete keep the Dapr bulk contract's
+// per-key partial-success semantics (a mixed-eTag batch commits the matches and
+// rejects the mismatches — atomic multi-key writes are Multi, not bulk).
 func New() *YDBStore {
-	s := &YDBStore{
+	return &YDBStore{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, nil)).With("component", "state.ydb"),
 	}
-	s.BulkStore = state.NewDefaultBulkStore(s)
-	return s
 }
 
 // Init parses and validates the manifest metadata, then opens the YDB connection.
@@ -69,13 +72,14 @@ func (s *YDBStore) Init(ctx context.Context, meta state.Metadata) error {
 	return nil
 }
 
-// Features advertises the capabilities this component implements. ETag optimistic
-// concurrency is implemented and verified by the Dapr conformance eTag scenarios
-// (which assert both that FeatureETag is advertised and that the behavior is
-// correct), satisfying constitution Principles I & II and FR-010/FR-011. TTL,
-// transactions, and query are not implemented and therefore never advertised here.
+// Features advertises the capabilities this component implements, all verified by
+// the Dapr conformance suite before being listed here (constitution Principles
+// I & II): ETag optimistic concurrency, TTL (ttlInSeconds -> native YDB row
+// expiry with read-time filtering), and transactional Multi (a mixed set/delete
+// batch applied atomically in one serializable transaction). Query is not
+// implemented and therefore never advertised.
 func (s *YDBStore) Features() []state.Feature {
-	return []state.Feature{state.FeatureETag}
+	return []state.Feature{state.FeatureETag, state.FeatureTTL, state.FeatureTransactional}
 }
 
 // GetComponentMetadata returns the component's metadata schema map (required by
@@ -108,5 +112,7 @@ func (s *YDBStore) Close() error {
 	if s.driver == nil {
 		return nil
 	}
-	return s.driver.Close(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	return s.driver.Close(ctx)
 }

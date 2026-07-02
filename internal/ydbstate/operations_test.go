@@ -1,6 +1,8 @@
 package ydbstate
 
-import "testing"
+import (
+	"testing"
+)
 
 // marshalValue is pure and needs no database: []byte is stored verbatim, everything
 // else is JSON-encoded (matches the Dapr conformance assertDataEquals expectations).

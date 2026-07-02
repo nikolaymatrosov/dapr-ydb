@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,14 +38,22 @@ const (
 	metaSQL       = "sql"
 	metaParams    = "params"
 	metaQueryMode = "queryMode"
+	// metaQueryRowLimit is a COMPONENT manifest field (not request metadata): the
+	// maximum row count a query may return; 0 = unlimited.
+	metaQueryRowLimit = "queryRowLimit"
 )
+
+// closeTimeout bounds driver shutdown so a wedged connection cannot hang
+// component teardown.
+const closeTimeout = 5 * time.Second
 
 // YDBBinding is the pluggable Dapr output binding backed by YDB.
 type YDBBinding struct {
-	logger *slog.Logger
-	cfg    ydbconfig.Config
-	driver *ydb.Driver
-	db     *sql.DB
+	logger   *slog.Logger
+	cfg      ydbconfig.Config
+	driver   *ydb.Driver
+	db       *sql.DB
+	rowLimit int
 }
 
 // Compile-time assertion that YDBBinding satisfies the Dapr output-binding contract.
@@ -67,6 +76,15 @@ func (b *YDBBinding) Init(ctx context.Context, meta bindings.Metadata) error {
 		return err
 	}
 	b.cfg = cfg
+
+	b.rowLimit = 0
+	if v := strings.TrimSpace(meta.Properties[metaQueryRowLimit]); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid metadata field 'queryRowLimit': %q (expected a non-negative integer; 0 = unlimited)", v)
+		}
+		b.rowLimit = n
+	}
 
 	driver, err := ydbconfig.Open(ctx, cfg)
 	if err != nil {
@@ -122,14 +140,19 @@ func (b *YDBBinding) query(ctx context.Context, req *bindings.InvokeRequest) (*b
 		return nil, err
 	}
 
+	queryCtx, err := withQueryMode(ctx, queryOperation, req.Metadata[metaQueryMode])
+	if err != nil {
+		return nil, err
+	}
+
 	start := time.Now()
-	rows, err := b.db.QueryContext(ctx, stmt, args...)
+	rows, err := b.db.QueryContext(queryCtx, stmt, args...)
 	if err != nil {
 		return nil, fmt.Errorf("ydbbinding: query failed: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	data, err := rowsToJSON(rows)
+	data, err := rowsToJSON(rows, b.rowLimit)
 	if err != nil {
 		return nil, fmt.Errorf("ydbbinding: serialize query result: %w", err)
 	}
@@ -154,7 +177,7 @@ func (b *YDBBinding) exec(ctx context.Context, req *bindings.InvokeRequest) (*bi
 	if err != nil {
 		return nil, err
 	}
-	execCtx, err := withQueryMode(ctx, req.Metadata[metaQueryMode])
+	execCtx, err := withQueryMode(ctx, execOperation, req.Metadata[metaQueryMode])
 	if err != nil {
 		return nil, err
 	}
@@ -176,15 +199,18 @@ func (b *YDBBinding) exec(ctx context.Context, req *bindings.InvokeRequest) (*bi
 	}, nil
 }
 
-// Close releases the database/sql handle and the underlying YDB driver. It is safe
-// to call when Init never opened a connection.
+// Close releases the database/sql handle and the underlying YDB driver, bounded
+// so a wedged connection cannot hang teardown. It is safe to call when Init
+// never opened a connection.
 func (b *YDBBinding) Close() error {
 	if b.db != nil {
 		_ = b.db.Close()
 		b.db = nil
 	}
 	if b.driver != nil {
-		err := b.driver.Close(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+		err := b.driver.Close(ctx)
 		b.driver = nil
 		return err
 	}
@@ -215,18 +241,29 @@ func requireSQL(req *bindings.InvokeRequest) (string, error) {
 	return stmt, nil
 }
 
-// withQueryMode returns a context carrying the requested YDB query mode for exec.
-// An empty value keeps the default (data) mode; DDL needs "scheme".
-func withQueryMode(ctx context.Context, mode string) (context.Context, error) {
+// withQueryMode returns a context carrying the requested YDB query mode. An empty
+// value keeps the default (data) mode. `query` additionally accepts scan (server-
+// side streaming for large analytical reads); `exec` additionally accepts scheme
+// (DDL). scripting is valid for both. Invalid combinations are rejected before
+// any database call (FR-011).
+func withQueryMode(ctx context.Context, op bindings.OperationKind, mode string) (context.Context, error) {
 	switch strings.TrimSpace(mode) {
 	case "", "data":
 		return ctx, nil
+	case "scan":
+		if op != queryOperation {
+			return nil, fmt.Errorf("ydbbinding: %s %q is only valid for the query operation", metaQueryMode, mode)
+		}
+		return ydb.WithQueryMode(ctx, ydb.ScanQueryMode), nil
 	case "scheme":
+		if op != execOperation {
+			return nil, fmt.Errorf("ydbbinding: %s %q is only valid for the exec operation", metaQueryMode, mode)
+		}
 		return ydb.WithQueryMode(ctx, ydb.SchemeQueryMode), nil
 	case "scripting":
 		return ydb.WithQueryMode(ctx, ydb.ScriptingQueryMode), nil
 	default:
-		return nil, fmt.Errorf("ydbbinding: invalid %q %q (expected one of: data, scheme, scripting)", metaQueryMode, mode)
+		return nil, fmt.Errorf("ydbbinding: invalid %s %q (expected one of: data, scan, scheme, scripting)", metaQueryMode, mode)
 	}
 }
 

@@ -202,9 +202,8 @@ func TestIntegration_ConcurrentCASAtMostOneWinner(t *testing.T) {
 	}
 }
 
-// seedWithExpiry inserts a row with an explicit expires_at (the public Set API never
-// writes expiry — this feature only reads/filters it), so the read filter can be
-// exercised directly.
+// seedWithExpiry inserts a row with an explicit expires_at directly, bypassing Set,
+// so the read filter is exercised independently of the TTL write path.
 func (s *YDBStore) seedWithExpiry(ctx context.Context, t *testing.T, key string, exp time.Time) {
 	t.Helper()
 	params := ydb.ParamsBuilder().
@@ -252,6 +251,67 @@ func TestIntegration_ExpiryFilteredOnRead(t *testing.T) {
 	}
 }
 
+func TestIntegration_TTLRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	key := uniqueKey(t, "ttl-rt")
+	t.Cleanup(func() { _ = s.Delete(ctx, &state.DeleteRequest{Key: key}) })
+
+	if err := s.Set(ctx, &state.SetRequest{Key: key, Value: []byte("v"),
+		Metadata: map[string]string{"ttlInSeconds": "1"}}); err != nil {
+		t.Fatalf("Set with TTL: %v", err)
+	}
+	got, err := s.Get(ctx, &state.GetRequest{Key: key})
+	if err != nil || string(got.Data) != "v" {
+		t.Fatalf("Get before expiry: data=%q err=%v", got.Data, err)
+	}
+	if _, ok := got.Metadata[state.GetRespMetaKeyTTLExpireTime]; !ok {
+		t.Errorf("Get metadata missing %s: %v", state.GetRespMetaKeyTTLExpireTime, got.Metadata)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err = s.Get(ctx, &state.GetRequest{Key: key})
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if len(got.Data) == 0 {
+			return // expired and filtered — success
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Error("key still readable 5s after a 1s TTL")
+}
+
+// Regression for the YDB UPSERT column trap: an overwrite WITHOUT a TTL must
+// clear a previous expiry (UPSERT keeps unlisted columns, so the upsert query
+// writes expires_at explicitly on every set).
+func TestIntegration_SetWithoutTTLClearsPreviousExpiry(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	key := uniqueKey(t, "ttl-clear")
+	t.Cleanup(func() { _ = s.Delete(ctx, &state.DeleteRequest{Key: key}) })
+
+	if err := s.Set(ctx, &state.SetRequest{Key: key, Value: []byte("v1"),
+		Metadata: map[string]string{"ttlInSeconds": "2"}}); err != nil {
+		t.Fatalf("Set with TTL: %v", err)
+	}
+	if err := s.Set(ctx, &state.SetRequest{Key: key, Value: []byte("v2")}); err != nil {
+		t.Fatalf("Set without TTL: %v", err)
+	}
+	got, err := s.Get(ctx, &state.GetRequest{Key: key})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if _, hasExp := got.Metadata[state.GetRespMetaKeyTTLExpireTime]; hasExp {
+		t.Errorf("ttlExpireTime still present after no-TTL overwrite: %v", got.Metadata)
+	}
+	time.Sleep(2500 * time.Millisecond) // past the original TTL
+	got, err = s.Get(ctx, &state.GetRequest{Key: key})
+	if err != nil || string(got.Data) != "v2" {
+		t.Errorf("value expired despite no-TTL overwrite: data=%q err=%v", got.Data, err)
+	}
+}
+
 func TestIntegration_ContextCancellationReturnsError(t *testing.T) {
 	s := newTestStore(t)
 	key := uniqueKey(t, "cancel")
@@ -283,4 +343,106 @@ func TestIntegration_OperationsAfterCloseReturnError(t *testing.T) {
 		t.Error("Get after Close returned nil error; want error")
 	}
 	s.driver = nil // prevent a double-close in newTestStore's cleanup
+}
+
+func TestIntegration_MultiAppliesAtomically(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	k1, k2 := uniqueKey(t, "m1"), uniqueKey(t, "m2")
+	t.Cleanup(func() {
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k1})
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k2})
+	})
+
+	if err := s.Set(ctx, &state.SetRequest{Key: k2, Value: []byte("old")}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := s.Multi(ctx, &state.TransactionalStateRequest{Operations: []state.TransactionalStateOperation{
+		state.SetRequest{Key: k1, Value: []byte("new")},
+		state.DeleteRequest{Key: k2},
+	}})
+	if err != nil {
+		t.Fatalf("Multi: %v", err)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k1}); string(got.Data) != "new" {
+		t.Errorf("k1 = %q; want new", got.Data)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k2}); len(got.Data) != 0 {
+		t.Errorf("k2 = %q; want deleted", got.Data)
+	}
+}
+
+func TestIntegration_MultiRollsBackOnETagMismatch(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	k1, k2 := uniqueKey(t, "rb1"), uniqueKey(t, "rb2")
+	t.Cleanup(func() {
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k1})
+		_ = s.Delete(ctx, &state.DeleteRequest{Key: k2})
+	})
+
+	stale := "00000000-0000-0000-0000-000000000000"
+	if err := s.Set(ctx, &state.SetRequest{Key: k2, Value: []byte("keep")}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := s.Multi(ctx, &state.TransactionalStateRequest{Operations: []state.TransactionalStateOperation{
+		state.SetRequest{Key: k1, Value: []byte("half")},            // would succeed alone
+		state.SetRequest{Key: k2, Value: []byte("x"), ETag: &stale}, // stale etag: fails
+	}})
+	var etagErr *state.ETagError
+	if !errors.As(err, &etagErr) || etagErr.Kind() != state.ETagMismatch {
+		t.Fatalf("Multi err = %v; want ETagMismatch", err)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k1}); len(got.Data) != 0 {
+		t.Errorf("k1 = %q; want absent (rolled back with the failed batch)", got.Data)
+	}
+	if got, _ := s.Get(ctx, &state.GetRequest{Key: k2}); string(got.Data) != "keep" {
+		t.Errorf("k2 = %q; want untouched", got.Data)
+	}
+}
+
+func TestIntegration_BulkRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	k1, k2, absent := uniqueKey(t, "b1"), uniqueKey(t, "b2"), uniqueKey(t, "b3")
+	t.Cleanup(func() {
+		_ = s.BulkDelete(ctx, []state.DeleteRequest{{Key: k1}, {Key: k2}}, state.BulkStoreOpts{})
+	})
+
+	if err := s.BulkSet(ctx, []state.SetRequest{
+		{Key: k1, Value: []byte("v1")},
+		{Key: k2, Value: []byte("v2"), Metadata: map[string]string{"ttlInSeconds": "300"}},
+	}, state.BulkStoreOpts{}); err != nil {
+		t.Fatalf("BulkSet: %v", err)
+	}
+
+	got, err := s.BulkGet(ctx, []state.GetRequest{{Key: k1}, {Key: absent}, {Key: k2}}, state.BulkGetOpts{})
+	if err != nil {
+		t.Fatalf("BulkGet: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("BulkGet returned %d responses; want 3 (request order preserved)", len(got))
+	}
+	if got[0].Key != k1 || string(got[0].Data) != "v1" || got[0].ETag == nil {
+		t.Errorf("got[0] = %+v; want k1/v1 with etag", got[0])
+	}
+	if got[1].Key != absent || len(got[1].Data) != 0 || got[1].Error != "" {
+		t.Errorf("got[1] = %+v; want empty non-error hit for the absent key", got[1])
+	}
+	if string(got[2].Data) != "v2" {
+		t.Errorf("got[2].Data = %q; want v2", got[2].Data)
+	}
+	if _, ok := got[2].Metadata[state.GetRespMetaKeyTTLExpireTime]; !ok {
+		t.Errorf("got[2] missing ttlExpireTime metadata: %v", got[2].Metadata)
+	}
+
+	if err := s.BulkDelete(ctx, []state.DeleteRequest{{Key: k1}, {Key: k2}, {Key: absent}}, state.BulkStoreOpts{}); err != nil {
+		t.Fatalf("BulkDelete (incl. absent key) must be idempotent: %v", err)
+	}
+	got, _ = s.BulkGet(ctx, []state.GetRequest{{Key: k1}, {Key: k2}}, state.BulkGetOpts{})
+	for _, r := range got {
+		if len(r.Data) != 0 {
+			t.Errorf("key %s survived BulkDelete: %q", r.Key, r.Data)
+		}
+	}
 }

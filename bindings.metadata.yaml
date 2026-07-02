@@ -65,9 +65,16 @@ metadata:
     default: "false"
     example: "true"
     type: bool
+  - name: queryRowLimit
+    required: false
+    description: "Maximum number of rows a query operation may return; 0 (default) means unlimited. Exceeding the limit fails the request instead of exhausting plugin memory."
+    default: "0"
+    example: "10000"
+    type: number
 # The following fields are supplied per-request in the binding Invoke metadata
 # (not component metadata), documented here for discoverability:
 #   sql       (required) — the YQL statement to execute.
 #   params    (optional) — JSON: an array => positional (?, types inferred);
 #                          an object => named+typed ($name, {"type","value"}).
-#   queryMode (optional, exec only) — data (default) | scheme (DDL) | scripting.
+#   queryMode (optional) — query: data (default) | scan | scripting;
+#                          exec:  data (default) | scheme (DDL) | scripting.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/dapr/components-contrib/state"
 	stateutils "github.com/dapr/components-contrib/state/utils"
@@ -22,6 +23,7 @@ func marshalValue(v any) ([]byte, error) {
 
 // get returns the value and current etag for a key, or an empty response (no
 // error) when the key is absent or logically expired (FR-003, FR-006, FR-009).
+// For a key with a TTL it also surfaces the ttlExpireTime response metadata.
 func (s *YDBStore) get(ctx context.Context, req *state.GetRequest) (*state.GetResponse, error) {
 	params := ydb.ParamsBuilder().Param("$key").Text(req.Key).Build()
 
@@ -35,90 +37,127 @@ func (s *YDBStore) get(ctx context.Context, req *state.GetRequest) (*state.GetRe
 	}
 
 	var (
-		value []byte
-		etag  string
+		value     []byte
+		etag      string
+		expiresAt *time.Time
 	)
-	if err := row.Scan(&value, &etag); err != nil {
+	if err := row.Scan(&value, &etag, &expiresAt); err != nil {
 		return nil, fmt.Errorf("ydbstate: get %q: scan: %w", req.Key, err)
 	}
-	return &state.GetResponse{Data: value, ETag: &etag}, nil
+	resp := &state.GetResponse{Data: value, ETag: &etag}
+	if expiresAt != nil {
+		resp.Metadata = map[string]string{
+			state.GetRespMetaKeyTTLExpireTime: expiresAt.UTC().Format(time.RFC3339),
+		}
+	}
+	return resp, nil
 }
 
-// set performs an unconditional upsert when no etag is supplied, or an optimistic
-// compare-and-set when one is. Every successful write assigns a fresh opaque etag
-// (FR-002, FR-005, FR-006, FR-007).
-func (s *YDBStore) set(ctx context.Context, req *state.SetRequest) error {
+// checkETag rejects with ETagMismatch when the key is absent, expired, or holds
+// a different token — a malformed caller etag is a mismatch too, matching contrib
+// Postgres v2 and the conformance suite (research D3/D4). It runs on the given
+// executor so that inside a transaction the check and the write are atomic.
+func (s *YDBStore) checkETag(ctx context.Context, e query.Executor, key, want string) error {
+	params := ydb.ParamsBuilder().Param("$key").Text(key).Build()
+	row, err := e.QueryRow(ctx, etagQuery(s.md.TableName), query.WithParameters(params))
+	if errors.Is(err, query.ErrNoRows) {
+		return state.NewETagError(state.ETagMismatch, nil)
+	}
+	if err != nil {
+		return err
+	}
+	var current string
+	if err := row.Scan(&current); err != nil {
+		return err
+	}
+	if current != want {
+		return state.NewETagError(state.ETagMismatch, nil)
+	}
+	return nil
+}
+
+// applySet performs one set against the given executor, including the etag
+// comparison when the request carries one. Each (re)invocation generates a fresh
+// etag, so DoTx retries stay correct.
+func (s *YDBStore) applySet(ctx context.Context, e query.Executor, req *state.SetRequest) error {
 	value, err := marshalValue(req.Value)
 	if err != nil {
-		return fmt.Errorf("ydbstate: set %q: marshal value: %w", req.Key, err)
+		return fmt.Errorf("set %q: marshal value: %w", req.Key, err)
 	}
-
-	writeParams := ydb.ParamsBuilder().
+	expiresAt, err := expiryFromRequest(req.Metadata, time.Now)
+	if err != nil {
+		return fmt.Errorf("set %q: %w", req.Key, err)
+	}
+	if req.HasETag() {
+		if err := s.checkETag(ctx, e, req.Key, *req.ETag); err != nil {
+			return err
+		}
+	}
+	params := ydb.ParamsBuilder().
 		Param("$key").Text(req.Key).
 		Param("$value").Bytes(value).
 		Param("$etag").Text(newETag()).
+		Param("$expires_at").BeginOptional().Timestamp(expiresAt).EndOptional().
 		Build()
-	write := func(ctx context.Context, e query.Executor) error {
-		return e.Exec(ctx, upsertQuery(s.md.TableName), query.WithParameters(writeParams))
-	}
-
-	if !req.HasETag() {
-		if err := write(ctx, s.driver.Query()); err != nil {
-			return fmt.Errorf("ydbstate: set %q: %w", req.Key, err)
-		}
-		return nil
-	}
-	return s.compareAndWrite(ctx, req.Key, *req.ETag, write)
-}
-
-// del performs an unconditional, idempotent delete when no etag is supplied, or an
-// optimistic compare-and-delete when one is (FR-004, FR-007).
-func (s *YDBStore) del(ctx context.Context, req *state.DeleteRequest) error {
-	params := ydb.ParamsBuilder().Param("$key").Text(req.Key).Build()
-	write := func(ctx context.Context, e query.Executor) error {
-		return e.Exec(ctx, deleteQuery(s.md.TableName), query.WithParameters(params))
-	}
-
-	if !req.HasETag() {
-		if err := write(ctx, s.driver.Query()); err != nil {
-			return fmt.Errorf("ydbstate: delete %q: %w", req.Key, err)
-		}
-		return nil
-	}
-	return s.compareAndWrite(ctx, req.Key, *req.ETag, write)
-}
-
-// compareAndWrite runs the optimistic-concurrency path in a single serializable
-// transaction: read the current etag, reject with ETagMismatch if the row is absent
-// or the stored etag differs, otherwise apply the write. A non-matching or malformed
-// caller etag yields ETagMismatch — mirroring contrib Postgres v2 and what the Dapr
-// conformance suite asserts for a bad etag (research D3/D4).
-func (s *YDBStore) compareAndWrite(ctx context.Context, key, wantETag string, write func(context.Context, query.Executor) error) error {
-	readParams := ydb.ParamsBuilder().Param("$key").Text(key).Build()
-	err := s.driver.Query().DoTx(ctx, func(ctx context.Context, tx query.TxActor) error {
-		row, err := tx.QueryRow(ctx, etagQuery(s.md.TableName), query.WithParameters(readParams))
-		if errors.Is(err, query.ErrNoRows) {
-			return state.NewETagError(state.ETagMismatch, nil)
-		}
-		if err != nil {
-			return err
-		}
-		var current string
-		if err := row.Scan(&current); err != nil {
-			return err
-		}
-		if current != wantETag {
-			return state.NewETagError(state.ETagMismatch, nil)
-		}
-		return write(ctx, tx)
-	})
-	if err != nil {
-		// Surface ETag errors unwrapped so the runtime classifies them correctly.
-		var etagErr *state.ETagError
-		if errors.As(err, &etagErr) {
-			return etagErr
-		}
-		return fmt.Errorf("ydbstate: conditional write %q: %w", key, err)
+	if err := e.Exec(ctx, upsertQuery(s.md.TableName), query.WithParameters(params)); err != nil {
+		return fmt.Errorf("set %q: %w", req.Key, err)
 	}
 	return nil
+}
+
+// applyDelete performs one delete against the given executor (idempotent without
+// an etag, compare-and-delete with one).
+func (s *YDBStore) applyDelete(ctx context.Context, e query.Executor, req *state.DeleteRequest) error {
+	if req.HasETag() {
+		if err := s.checkETag(ctx, e, req.Key, *req.ETag); err != nil {
+			return err
+		}
+	}
+	params := ydb.ParamsBuilder().Param("$key").Text(req.Key).Build()
+	if err := e.Exec(ctx, deleteQuery(s.md.TableName), query.WithParameters(params)); err != nil {
+		return fmt.Errorf("delete %q: %w", req.Key, err)
+	}
+	return nil
+}
+
+// classifyTxError surfaces ETag errors unwrapped so the runtime classifies them
+// correctly (conformance asserts the concrete *state.ETagError type), and wraps
+// anything else with the store prefix and operation context.
+func classifyTxError(err error, opDesc string) error {
+	if err == nil {
+		return nil
+	}
+	var etagErr *state.ETagError
+	if errors.As(err, &etagErr) {
+		return etagErr
+	}
+	return fmt.Errorf("ydbstate: %s: %w", opDesc, err)
+}
+
+func (s *YDBStore) set(ctx context.Context, req *state.SetRequest) error {
+	if !req.HasETag() {
+		if err := s.applySet(ctx, s.driver.Query(), req); err != nil {
+			return fmt.Errorf("ydbstate: %w", err)
+		}
+		return nil
+	}
+	// CAS: the etag check and the write must see the same row version, so both
+	// run in one serializable transaction (research D3/D4).
+	err := s.driver.Query().DoTx(ctx, func(ctx context.Context, tx query.TxActor) error {
+		return s.applySet(ctx, tx, req)
+	})
+	return classifyTxError(err, fmt.Sprintf("conditional write %q", req.Key))
+}
+
+func (s *YDBStore) del(ctx context.Context, req *state.DeleteRequest) error {
+	if !req.HasETag() {
+		if err := s.applyDelete(ctx, s.driver.Query(), req); err != nil {
+			return fmt.Errorf("ydbstate: %w", err)
+		}
+		return nil
+	}
+	err := s.driver.Query().DoTx(ctx, func(ctx context.Context, tx query.TxActor) error {
+		return s.applyDelete(ctx, tx, req)
+	})
+	return classifyTxError(err, fmt.Sprintf("conditional write %q", req.Key))
 }

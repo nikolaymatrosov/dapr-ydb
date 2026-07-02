@@ -9,11 +9,15 @@ status: alpha
 title: "YDB"
 description: "Pluggable Dapr state store backed by YDB (Yandex Database)."
 # Advertised capabilities — MUST match YDBStore.Features() (constitution Principles I & II).
-# 'crud' = Get/Set/Delete; 'etag' = optimistic concurrency (conformance-verified).
-# transactional / ttl / query / actorStateStore are not yet implemented and intentionally absent.
+# 'crud' = Get/Set/Delete; 'etag' = optimistic concurrency; 'ttl' = ttlInSeconds
+# expiry; 'transactional' = atomic set/delete batch (Multi) in one serializable
+# transaction (all conformance-verified).
+# query / actorStateStore are not yet implemented and intentionally absent.
 capabilities:
   - crud
   - etag
+  - ttl
+  - transactional
 metadata:
   - name: connectionString
     required: true
