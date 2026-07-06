@@ -154,7 +154,8 @@
    - `CREATE TABLE IF NOT EXISTS` (`queryMode: scheme`);
    - `UPSERT` с позиционными параметрами (`exec`);
    - `SELECT` с позиционными (`query`) → JSON-массив строк;
-   - `SELECT` с named+typed (`Uint64`) — когда вывод типов из JSON не годится.
+   - `SELECT` с named+typed (`Timestamp`) — тип, который из JSON-литерала не
+     выводится: наглядно, зачем нужна вторая форма `params`.
 5. **Финал**: что не реализовано (state query API; pluggable — preview),
    что дальше (Kubernetes-деплой с инжектом контейнера), ссылка на репо,
    приглашение к фидбеку/PR.
