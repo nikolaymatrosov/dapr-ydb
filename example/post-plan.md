@@ -170,11 +170,19 @@
       статус preview сохраняется; авто-инжект в k8s с 1.11
       (проверено 06.07.2026: [релиз 1.9](https://blog.dapr.io/posts/2022/10/13/dapr-v1.9-is-now-available/),
       [docs: registration](https://docs.dapr.io/operations/components/pluggable-components-registration/)).
-- [ ] Анонс Dapr: октябрь 2019, v1.0: 17.02.2021 — сверить с блогом Microsoft/Dapr.
-- [ ] Актуальный список building blocks (docs.dapr.io) на момент публикации.
-- [ ] Статус YDB в dapr/components-contrib — не появился ли официальный компонент.
-- [ ] Актуальные версии на момент публикации: Dapr (сейчас 1.18.x), YDB, ydb-go-sdk.
-- [ ] Числа для масштаба в части 1 (контрибьюторы/загрузки Dapr) — взять свежие из CNCF.
+- [x] Анонс Dapr: 16.10.2019 (проверено 06.07.2026:
+      [анонс Microsoft](https://opensource.microsoft.com/blog/2019/10/16/announcing-dapr-open-source-project-build-microservice-applications/));
+      v1.0: 17.02.2021 ([анонс Dapr](https://blog.dapr.io/posts/2021/02/17/announcing-dapr-v1.0/)).
+- [x] Building blocks: 12 шт. (service invocation, pub/sub, workflow, state,
+      bindings, actors, secrets, configuration, distributed lock, cryptography,
+      jobs, conversation) — [docs.dapr.io](https://docs.dapr.io/developing-applications/building-blocks/), 06.07.2026.
+- [x] YDB в dapr/components-contrib отсутствует (проверено 06.07.2026);
+      попутно: у serverless-YDB есть DynamoDB-совместимый Document API — упомянуто
+      в посте как «экзотический четвёртый путь». Перепроверить перед публикацией.
+- [x] Версии на 06.07.2026: Dapr 1.18.1, ydb-go-sdk v3.140.2, dapr go-sdk v1.15.0,
+      Dapr.Client 1.18.4, образ ydbplatform/local-ydb. Освежить перед публикацией.
+- [x] Числа масштаба: 3700+ контрибьюторов, 400+ организаций, 70M+ загрузок SDK
+      (на момент graduation, из анонса CNCF).
 
 ## Иллюстрации
 
@@ -192,4 +200,5 @@
 - [x] `example/binding.sh` — curl-сценарий биндинга (DDL, UPSERT, SELECT, оба вида params).
 - [x] `example/README.md` — пошаговый запуск стенда (проверен прогоном с чистого листа).
 - [x] `example/outputs.md` — реальные консольные выводы для части 3.
-- [ ] Черновик поста (сырьё готово: реальные выводы в `example/outputs.md`).
+- [x] Черновик поста — `example/post-draft.md` (~17 тыс. знаков; в конце файла —
+      заметки к публикации: иллюстрации, альтернативные заголовки, что освежить).
