@@ -171,4 +171,4 @@ To add a new state operation, implement it on `YDBStore` (operation bodies live 
 
 ## License
 
-See repository.
+[Apache License 2.0](LICENSE)
