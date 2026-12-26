@@ -11,6 +11,9 @@ import (
 	stateutils "github.com/dapr/components-contrib/state/utils"
 	ydb "github.com/ydb-platform/ydb-go-sdk/v3"
 	"github.com/ydb-platform/ydb-go-sdk/v3/query"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // marshalValue converts a Dapr value to the raw bytes persisted in the value
@@ -120,16 +123,39 @@ func (s *YDBStore) applyDelete(ctx context.Context, e query.Executor, req *state
 	return nil
 }
 
-// classifyTxError surfaces ETag errors unwrapped so the runtime classifies them
-// correctly (conformance asserts the concrete *state.ETagError type), and wraps
-// anything else with the store prefix and operation context.
+// etagMismatchError is a *state.ETagError that also carries the gRPC status daprd
+// expects from a pluggable store. The components SDK returns store errors to gRPC
+// as is, so without the status daprd sees codes.Unknown and answers HTTP 500
+// instead of 409.
+type etagMismatchError struct{ *state.ETagError }
+
+func (e etagMismatchError) Unwrap() error { return e.ETagError }
+
+// GRPCStatus is picked up by the gRPC server, also when the error is wrapped or joined.
+func (e etagMismatchError) GRPCStatus() *status.Status {
+	st := status.New(codes.FailedPrecondition, e.Error())
+	detailed, err := st.WithDetails(&errdetails.BadRequest{
+		FieldViolations: []*errdetails.BadRequest_FieldViolation{{
+			Field:       "etag",
+			Description: "the key does not exist or its etag has changed",
+		}},
+	})
+	if err != nil {
+		return st
+	}
+	return detailed
+}
+
+// classifyTxError surfaces ETag mismatches (the only ETag failure checkETag reports)
+// so that both an in-process caller and daprd recognize them, and wraps anything
+// else with the store prefix and operation context.
 func classifyTxError(err error, opDesc string) error {
 	if err == nil {
 		return nil
 	}
 	var etagErr *state.ETagError
 	if errors.As(err, &etagErr) {
-		return etagErr
+		return etagMismatchError{etagErr}
 	}
 	return fmt.Errorf("ydbstate: %s: %w", opDesc, err)
 }

@@ -85,7 +85,8 @@ The binding reuses every field above except `tableName`; see [bindings.metadata.
 
 **ETag semantics**: a write/delete carrying an ETag that does not match the stored token — including
 a malformed token — is rejected with `state.ETagMismatch` and leaves data unchanged (this matches the
-Dapr conformance suite and the contrib Postgres v2 component). Values are stored and returned as raw
+Dapr conformance suite and the contrib Postgres v2 component). The Dapr HTTP API reports it as
+`409 Conflict`; for a transaction, `daprd` itself always answers `500`. Values are stored and returned as raw
 bytes and are never parsed. The compare-and-set runs in a single YDB serializable transaction.
 
 ## Query/Exec output binding (`bindings.ydb`)
